@@ -45,6 +45,8 @@ namespace TenDegreesPOS_New
         private System.Windows.Forms.Timer? queueTimer;
         private Label? lblQueueBadge;
 
+
+        private ComboBox? cmbDiscountType;
         // Home/Order panel controls
         private FlowLayoutPanel? flpCategories;
         private FlowLayoutPanel flpPreparingQueue;
@@ -597,6 +599,14 @@ namespace TenDegreesPOS_New
             foreach (var productIngredient in fullProduct.ProductIngredients)
             {
                 if (productIngredient.IngredientId <= 0) continue;
+
+                // ▼▼▼ THIS IS THE FIX ▼▼▼
+                // Skip ingredients that are restricted to a different size (e.g., Medium Cup when ordering Small)
+                if (!string.IsNullOrEmpty(productIngredient.RequiredSize) && productIngredient.RequiredSize != selectedSize)
+                {
+                    continue;
+                }
+                // ▲▲▲ END OF FIX ▲▲▲
 
                 var ingredientData = dbService.GetIngredientById(productIngredient.IngredientId);
                 if (ingredientData == null) continue;
@@ -1309,8 +1319,6 @@ namespace TenDegreesPOS_New
             };
             btnPayHybrid.Click += BtnPayHybrid_Click!;
 
-
-
             // ▼▼▼ ADD ORDER NOTES INPUT ▼▼▼
             Label lblNotes = new Label
             {
@@ -1336,9 +1344,7 @@ namespace TenDegreesPOS_New
             pnlRight.Controls.Add(txtOrderNotes);
             // ▲▲▲ END OF FIX ▲▲▲
 
-            // Add lblNotes and txtOrderNotes to pnlRight.Controls.AddRange
-
-            // DISCOUNT PANEL
+            // DISCOUNT PANEL (Restricted to PWD/Senior)
             pnlDiscount = new Panel
             {
                 Location = new Point(15, 660), // Moved up from 740
@@ -1365,33 +1371,33 @@ namespace TenDegreesPOS_New
             };
             chkApplyDiscount.CheckedChanged += ChkApplyDiscount_CheckedChanged!;
 
-            Label lblDiscountPercentLabel = new Label
+            Label lblDiscountTypeLabel = new Label
             {
-                Text = "Discount %:",
+                Text = "Type:",
                 Location = new Point(135, 14),
                 AutoSize = true,
                 ForeColor = DeepSeekText,
                 Font = new Font("Segoe UI", 10)
             };
 
-            nudDiscountPercent = new NumericUpDown
+            // Dropdown replacing the percentage NumericUpDown
+            cmbDiscountType = new ComboBox
             {
-                Location = new Point(230, 10),
-                Size = new Size(60, 30),
-                Minimum = 0,
-                Maximum = 100,
-                DecimalPlaces = 0,
-                Value = 0,
-                Enabled = false,
+                Location = new Point(180, 10),
+                Size = new Size(150, 30),
+                DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = DeepSeekBg,
-                ForeColor = DeepSeekText
+                ForeColor = DeepSeekText,
+                Enabled = false
             };
-            nudDiscountPercent.ValueChanged += NudDiscountPercent_ValueChanged!;
+            cmbDiscountType.Items.AddRange(new object[] { "PWD (20%)", "Senior Citizen (20%)" });
+            cmbDiscountType.SelectedIndex = 0;
+            cmbDiscountType.SelectedIndexChanged += CmbDiscountType_SelectedIndexChanged!;
 
             Label lblDiscountAmountLabel = new Label
             {
                 Text = "Discount Amount:",
-                Location = new Point(310, 14),
+                Location = new Point(330, 14),
                 AutoSize = true,
                 ForeColor = DeepSeekText,
                 Font = new Font("Segoe UI", 10)
@@ -1400,7 +1406,7 @@ namespace TenDegreesPOS_New
             lblDiscountAmount = new Label
             {
                 Text = "₱0.00",
-                Location = new Point(430, 14),
+                Location = new Point(450, 14),
                 AutoSize = true,
                 ForeColor = DeepSeekSuccess,
                 Font = new Font("Segoe UI", 10, FontStyle.Bold),
@@ -1410,8 +1416,8 @@ namespace TenDegreesPOS_New
             btnApplyDiscount = new Button
             {
                 Text = "Apply",
-                Location = new Point(500, 8),
-                Size = new Size(65, 30),
+                Location = new Point(520, 8),
+                Size = new Size(50, 30),
                 BackColor = DeepSeekAccent,
                 ForeColor = DeepSeekText,
                 FlatStyle = FlatStyle.Flat,
@@ -1423,7 +1429,7 @@ namespace TenDegreesPOS_New
 
             pnlDiscount.Controls.AddRange(new Control[] {
                 chkApplyDiscount,
-                lblDiscountPercentLabel, nudDiscountPercent,
+                lblDiscountTypeLabel, cmbDiscountType,
                 lblDiscountAmountLabel, lblDiscountAmount,
                 btnApplyDiscount
             });
@@ -2475,15 +2481,15 @@ namespace TenDegreesPOS_New
         {
             if (lblSubTotal == null || lblTax == null || lblDiscount == null || lblTotal == null) return;
 
-            // 1. The cart sum (including Add-ons) is the TOTAL (VAT Inclusive)
-            decimal total = cartItems.Sum(item => item.TotalPrice) - currentDiscountAmount;
+            // 1. Cart sum is the base Subtotal
+            decimal subTotal = cartItems.Sum(item => item.TotalPrice);
+            decimal discountAmount = currentDiscountAmount;
 
-            // 2. Tax is exactly 12% of the Total
-            decimal taxRate = 0.12m;
-            decimal tax = total * taxRate;
+            // 2. Total is Subtotal minus discount
+            decimal total = subTotal - discountAmount;
 
-            // 3. Subtotal is the Total minus the Tax
-            decimal subTotal = total - tax;
+            // 3. Tax is informational
+            decimal tax = total * 0.12m;
 
             lblSubTotal.Text = $"₱{subTotal:N2}";
             lblTax.Text = $"₱{tax:N2}";
@@ -2526,18 +2532,18 @@ namespace TenDegreesPOS_New
             try
             {
                 
+                
+
+                // 1. Cart sum is the base Subtotal
+                decimal subTotal = cartItems.Sum(item => item.TotalPrice);
+
+                // 2. Total is Subtotal minus discount
+                decimal total = subTotal - currentDiscountAmount;
                 decimal discountAmount = currentDiscountAmount;
 
-                // 1. Cart sum is the TOTAL
-                decimal grossTotal = cartItems.Sum(item => item.TotalPrice);
-                decimal total = grossTotal - currentDiscountAmount;
-
-                // 2. Tax is 12% of the Total
+                // 3. Tax is informational
                 decimal taxRate = 0.12m;
                 decimal tax = total * taxRate;
-
-                // 3. Subtotal is Total minus Tax
-                decimal subTotal = total - tax;
 
                 using (Form paymentDialog = new Form())
                 {
@@ -2796,7 +2802,7 @@ namespace TenDegreesPOS_New
 
                         currentDiscountAmount = 0;
                         if (chkApplyDiscount != null) chkApplyDiscount.Checked = false;
-                        if (nudDiscountPercent != null) nudDiscountPercent.Value = 0;
+                        if (cmbDiscountType != null) cmbDiscountType.SelectedIndex = 0;
 
                         LoadStockCache();
                         LoadProductCards();
@@ -3245,242 +3251,127 @@ namespace TenDegreesPOS_New
                 document.Info.Title = $"Receipt_{transaction.TransactionNumber}";
 
                 // Define fonts
-                XFont fontOrderNo = new XFont("Arial", 16, XFontStyleEx.Bold);
-                XFont fontDate = new XFont("Arial", 8, XFontStyleEx.Regular);
-                XFont fontTypeHeader = new XFont("Arial", 12, XFontStyleEx.Bold);
-                XFont fontItemLarge = new XFont("Arial", 12, XFontStyleEx.Bold);
-                XFont fontStoreHeader = new XFont("Arial", 14, XFontStyleEx.Bold);
-                XFont fontNormal = new XFont("Arial", 9, XFontStyleEx.Regular);
-                XFont fontBold = new XFont("Arial", 10, XFontStyleEx.Bold);
-                XFont fontTotal = new XFont("Arial", 14, XFontStyleEx.Bold);
-                XFont fontSmall = new XFont("Arial", 8, XFontStyleEx.Regular);
-                XFont fontThanks = new XFont("Arial", 9, XFontStyleEx.Bold);
+                XFont fTitle = new XFont("Arial", 18, XFontStyleEx.Bold);
+                XFont fSubTitle = new XFont("Arial", 11, XFontStyleEx.Bold);
+                XFont fHeader = new XFont("Arial", 9, XFontStyleEx.Bold);
+                XFont fNormal = new XFont("Arial", 9, XFontStyleEx.Regular);
+                XFont fBold = new XFont("Arial", 9, XFontStyleEx.Bold);
+                XFont fItalic = new XFont("Arial", 9, XFontStyleEx.Italic);
+                XFont fLargeTotal = new XFont("Arial", 14, XFontStyleEx.Bold);
 
-                // ------------------------------------------------
-                // STEP 1: CALCULATE REQUIRED HEIGHT
-                // ------------------------------------------------
-                double neededHeight = 50; // Start padding
-                neededHeight += 25; // Order Number
-                neededHeight += 20; // Date + Owner
-                neededHeight += 15; // Separator
-                neededHeight += 20; // Dine In header
-
-                // Large summary items (exclude add-ons)
-                var largeItems = items.Where(i => !(i.Product?.Name?.Contains("+") == true) &&
-                                                 !(string.IsNullOrEmpty(i.Size) && i.UnitPrice < 50)).ToList();
-                neededHeight += largeItems.Count * 18;
-                neededHeight += 20; // Padding after summary
-                neededHeight += 15; // Separator
-                neededHeight += 20; // Logo margin
-
-                // Logo (Fixed size)
-                neededHeight += 70; // assume 70x70 max
-                neededHeight += 10; // Spacing
-
-                neededHeight += 18; // Store Header
-                neededHeight += 24; // Address lines
-                neededHeight += 20; // Spacing
-                neededHeight += 36; // Transaction details (Order, Employee, POS)
-                neededHeight += 20; // Spacing
-                neededHeight += 15; // Separator
-                neededHeight += 20; // Dine In header
-
-                // Detailed items
-                neededHeight += items.Count * 30; // Name + Price + Qty line
-
-                neededHeight += 20; // Spacing
-                neededHeight += 15; // Separator
-                neededHeight += 25; // Total
-                neededHeight += 15; // Cash
-                neededHeight += 15; // Change
-                neededHeight += 25; // Spacing
-                neededHeight += 15; // Separator
-                neededHeight += 12 * 4; // Footer lines
-                neededHeight += 10;
-                neededHeight += 12; // Acknowledge
-                neededHeight += 12; // Thank you
-                neededHeight += 40; // Bottom padding
-
-                // Create Page with calculated height
+                // Page Setup
                 PdfPage page = document.AddPage();
                 page.Width = 226;
-                page.Height = neededHeight;
+                page.Height = 650;
 
-                // ------------------------------------------------
-                // STEP 2: DRAW ON THE PAGE
-                // ------------------------------------------------
                 using (XGraphics gfx = XGraphics.FromPdfPage(page))
                 {
-                    XPen penDotted = new XPen(XColors.Black, 1) { DashStyle = XDashStyle.Dot };
-                    XBrush brushBlack = new XSolidBrush(XColors.Black);
-                    XBrush brushGray = new XSolidBrush(XColors.DarkGray);
+                    XPen penDashed = new XPen(XColors.Black, 1) { DashStyle = XDashStyle.Dash };
+                    XPen penSolid = new XPen(XColors.Black, 1.5);
+                    XBrush brushBlack = XBrushes.Black;
 
-                    double yPos = 50;
-                    double centerX = page.Width / 2;
-                    double leftMargin = 15;
-                    double rightCol = page.Width - 15;
+                    double y = 20;
+                    double center = page.Width / 2;
+                    double left = 12;
+                    double right = page.Width - 12;
 
-                    // 1. Order Number
-                    string orderNo = $"#{transaction.TransactionNumber.Substring(transaction.TransactionNumber.Length - 4)}";
-                    double orderWidth = gfx.MeasureString(orderNo, fontOrderNo).Width;
-                    gfx.DrawString(orderNo, fontOrderNo, brushBlack, new XPoint(centerX - orderWidth / 2, yPos));
-                    yPos += 25;
+                    // 1. Header
+                    DrawStringCenteredPdf(gfx, "TEN DEGREES", fTitle, brushBlack, center, y); y += 25;
+                    DrawStringCenteredPdf(gfx, "C A F É", fSubTitle, brushBlack, center, y); y += 15;
+                    DrawStringCenteredPdf(gfx, "Good Coffee. Better Days.", fItalic, brushBlack, center, y); y += 25;
 
-                    // 2. Date & Cashier
-                    gfx.DrawString($"{transaction.TransactionDate:MM/dd/yy h:mm tt}", fontDate, brushBlack, new XPoint(leftMargin, yPos));
-                    yPos += 12;
-                    gfx.DrawString($"Owner, Ten Degrees POS", fontDate, brushBlack, new XPoint(leftMargin, yPos));
-                    yPos += 20;
+                    // 2. Contact Info
+                    DrawStringCenteredPdf(gfx, "Cotabato St., Batasan Hills, Quezon City", fNormal, brushBlack, center, y); y += 15;
+                    DrawStringCenteredPdf(gfx, "FB: Ten Degrees Café | 0917 123 4567", fBold, brushBlack, center, y); y += 20;
 
-                    gfx.DrawLine(penDotted, leftMargin, yPos, rightCol, yPos);
-                    yPos += 15;
+                    // 3. Solid Line
+                    gfx.DrawLine(penSolid, left, y, right, y); y += 15;
 
-                    // 3. Dine In
-                    string dineInText = "Dine In";
-                    gfx.DrawString(dineInText, fontTypeHeader, brushBlack, new XPoint(centerX - gfx.MeasureString(dineInText, fontTypeHeader).Width / 2, yPos));
-                    yPos += 20;
+                    // 4. Order Info
+                    gfx.DrawString("Receipt No.", fNormal, brushBlack, new XPoint(left, y));
+                    gfx.DrawString($": {transaction.TransactionNumber}", fNormal, brushBlack, new XPoint(left + 70, y)); y += 15;
+                    gfx.DrawString("Date", fNormal, brushBlack, new XPoint(left, y));
+                    gfx.DrawString($": {transaction.TransactionDate:MMM dd, yyyy hh:mm tt}", fNormal, brushBlack, new XPoint(left + 70, y)); y += 15;
+                    gfx.DrawString("Cashier", fNormal, brushBlack, new XPoint(left, y));
+                    gfx.DrawString($": {cashierName}", fNormal, brushBlack, new XPoint(left + 70, y)); y += 20;
 
-                    // 4. Large Summary Items
-                    foreach (var item in largeItems)
-                    {
-                        string displayName = item.Product?.Name ?? "Unknown";
-                        gfx.DrawString($"{item.Quantity} x {displayName}", fontItemLarge, brushBlack, new XPoint(leftMargin, yPos));
-                        yPos += 18;
-                    }
+                    // 5. Dashed Line
+                    gfx.DrawLine(penDashed, left, y, right, y); y += 10;
 
-                    yPos += 10;
-                    gfx.DrawLine(penDotted, leftMargin, yPos, rightCol, yPos);
-                    yPos += 20;
+                    // 6. Table Headers
+                    gfx.DrawString("Qty", fHeader, brushBlack, new XPoint(left, y));
+                    gfx.DrawString("Item", fHeader, brushBlack, new XPoint(left + 25, y));
+                    DrawStringRightAlignedPdf(gfx, "Unit Price", fHeader, brushBlack, right - 50, y);
+                    DrawStringRightAlignedPdf(gfx, "Total", fHeader, brushBlack, right, y); y += 15;
 
-                    // 5. Logo
-                    try
-                    {
-                        string[] possiblePaths = {
-                            Path.Combine(Application.StartupPath, "Resources", "logo.png"),
-                            Path.Combine(Application.StartupPath, "Resources", "logo.jpg"),
-                            Path.Combine(Application.StartupPath, "logo.png"),
-                            Path.Combine(Application.StartupPath, "logo.jpg")
-                        };
+                    gfx.DrawLine(penDashed, left, y, right, y); y += 10;
 
-                        string? logoPath = possiblePaths.FirstOrDefault(File.Exists);
-                        if (logoPath != null)
-                        {
-                            XImage logo = XImage.FromFile(logoPath);
-                            double logoWidth = 70;
-                            double logoHeight = (logo.PixelHeight * logoWidth) / logo.PixelWidth;
-
-                            gfx.DrawImage(logo, centerX - (logoWidth / 2), yPos, logoWidth, logoHeight);
-                            yPos += logoHeight + 10;
-                        }
-                        else
-                        {
-                            yPos += 70; // If no logo, skip the space
-                        }
-                    }
-                    catch
-                    {
-                        yPos += 70;
-                    }
-
-                    // 6. Store Details
-                    gfx.DrawString("TEN DEGREES", fontStoreHeader, brushBlack, new XPoint(centerX - gfx.MeasureString("TEN DEGREES", fontStoreHeader).Width / 2, yPos));
-                    yPos += 18;
-
-                    string addrLine1 = "Cotabato Street, Brgy. Batasan Hills,";
-                    string addrLine2 = "Quezon City, Metro Manila, 1121";
-                    gfx.DrawString(addrLine1, fontNormal, brushBlack, new XPoint(centerX - gfx.MeasureString(addrLine1, fontNormal).Width / 2, yPos));
-                    yPos += 12;
-                    gfx.DrawString(addrLine2, fontNormal, brushBlack, new XPoint(centerX - gfx.MeasureString(addrLine2, fontNormal).Width / 2, yPos));
-                    yPos += 20;
-
-                    // 7. Transaction Details
-                    gfx.DrawString($"Order: {transaction.TransactionNumber.Split('-').Last()}", fontNormal, brushBlack, new XPoint(leftMargin, yPos)); yPos += 12;
-                    gfx.DrawString($"Employee: {cashierName}", fontNormal, brushBlack, new XPoint(leftMargin, yPos)); yPos += 12;
-                    gfx.DrawString($"POS: Ten Degrees POS", fontNormal, brushBlack, new XPoint(leftMargin, yPos)); yPos += 20;
-
-                    gfx.DrawLine(penDotted, leftMargin, yPos, rightCol, yPos);
-                    yPos += 15;
-
-                    // 8. Dine In (Again)
-                    gfx.DrawString("Dine In", fontBold, brushBlack, new XPoint(leftMargin, yPos));
-                    yPos += 20;
-
-                    // 9. Detailed Items
+                    // 7. Items
                     foreach (var item in items)
                     {
                         string itemName = item.Product?.Name ?? "Unknown";
-                        string sizeInfo = string.IsNullOrEmpty(item.Size) ? "" : $" ({item.Size})";
+                        bool isAddOn = string.IsNullOrEmpty(item.Size) && item.UnitPrice < 50;
 
-                        bool isAddOn = itemName.StartsWith("+") || (string.IsNullOrEmpty(item.Size) && item.UnitPrice < 50);
-                        if (isAddOn) itemName = $"   + {itemName}";
+                        if (!string.IsNullOrEmpty(item.Size)) itemName += $" ({item.Size})";
+                        if (isAddOn) itemName = "   + " + itemName;
 
-                        // Name
-                        gfx.DrawString(itemName, fontNormal, brushBlack, new XPoint(leftMargin, yPos));
-
-                        // Price
-                        string priceStr = $"₱{item.TotalPrice:N2}";
-                        double priceWidth = gfx.MeasureString(priceStr, fontNormal).Width;
-                        gfx.DrawString(priceStr, fontNormal, brushBlack, new XPoint(rightCol - priceWidth, yPos));
-
-                        yPos += 14;
-
-                        // Qty x Price
-                        gfx.DrawString($"{item.Quantity} x ₱{item.UnitPrice:N2}", fontSmall, brushGray, new XPoint(leftMargin, yPos));
-                        yPos += 16;
+                        gfx.DrawString(item.Quantity.ToString(), fNormal, brushBlack, new XPoint(left, y));
+                        gfx.DrawString(itemName, fNormal, brushBlack, new XPoint(left + 25, y));
+                        DrawStringRightAlignedPdf(gfx, $"P{item.UnitPrice:N2}", fNormal, brushBlack, right - 50, y);
+                        DrawStringRightAlignedPdf(gfx, $"P{item.TotalPrice:N2}", fNormal, brushBlack, right, y);
+                        y += 18;
                     }
 
-                    yPos += 5;
-                    gfx.DrawLine(penDotted, leftMargin, yPos, rightCol, yPos);
-                    yPos += 15;
+                    // 8. Totals
+                    y += 5;
+                    gfx.DrawLine(penDashed, left, y, right, y); y += 15;
 
-                    // 10. Totals
-                    gfx.DrawString("Total", fontTotal, brushBlack, new XPoint(leftMargin, yPos));
-                    string totalStr = $"₱{transaction.Total:N2}";
-                    double totalWidth = gfx.MeasureString(totalStr, fontTotal).Width;
-                    gfx.DrawString(totalStr, fontTotal, brushBlack, new XPoint(rightCol - totalWidth, yPos));
-                    yPos += 25;
+                    // Use the exact values saved in the database
+                    decimal displaySubtotal = transaction.SubTotal;
+                    decimal displayDiscount = transaction.Discount;
+                    decimal displayTax = transaction.Tax;
+                    decimal displayTotal = transaction.Total;
 
-                    gfx.DrawString("Cash", fontBold, brushBlack, new XPoint(leftMargin, yPos));
-                    string cashStr = $"₱{transaction.AmountPaid:N2}";
-                    double cashWidth = gfx.MeasureString(cashStr, fontBold).Width;
-                    gfx.DrawString(cashStr, fontBold, brushBlack, new XPoint(rightCol - cashWidth, yPos));
-                    yPos += 15;
+                    gfx.DrawString("Subtotal:", fNormal, brushBlack, new XPoint(right - 140, y));
+                    DrawStringRightAlignedPdf(gfx, $"P{displaySubtotal:N2}", fNormal, brushBlack, right, y); y += 15;
 
-                    gfx.DrawString("Change", fontBold, brushBlack, new XPoint(leftMargin, yPos));
-                    string changeStr = $"₱{transaction.Change:N2}";
-                    double changeWidth = gfx.MeasureString(changeStr, fontBold).Width;
-                    gfx.DrawString(changeStr, fontBold, brushBlack, new XPoint(rightCol - changeWidth, yPos));
-                    yPos += 25;
-
-                    gfx.DrawLine(penDotted, leftMargin, yPos, rightCol, yPos);
-                    yPos += 15;
-
-                    // 11. Footer
-                    gfx.DrawString("B", fontSmall, brushBlack, new XPoint(leftMargin, yPos));
-
-                    string[] footerLines = {
-                        "Follow us like. Tag us.",
-                        "FB: Ten Degreedcafe",
-                        "IG @tendegreescafe",
-                        "TikTok tendegreescafe"
-                    };
-
-                    double footerTextX = leftMargin + 20;
-                    foreach (var line in footerLines)
+                    if (displayDiscount > 0)
                     {
-                        gfx.DrawString(line, fontSmall, brushBlack, new XPoint(footerTextX, yPos));
-                        yPos += 12;
+                        gfx.DrawString("Discount:", fNormal, brushBlack, new XPoint(right - 140, y));
+                        DrawStringRightAlignedPdf(gfx, $"-P{displayDiscount:N2}", fNormal, brushBlack, right, y); y += 15;
                     }
 
-                    yPos += 10;
-                    string ack = "Acknowledge Receipt Only";
-                    double ackWidth = gfx.MeasureString(ack, fontSmall).Width;
-                    gfx.DrawString(ack, fontSmall, brushGray, new XPoint(centerX - ackWidth / 2, yPos));
-                    yPos += 12;
+                    gfx.DrawString("VAT (12%):", fNormal, brushBlack, new XPoint(right - 140, y));
+                    DrawStringRightAlignedPdf(gfx, $"P{displayTax:N2}", fNormal, brushBlack, right, y); y += 20;
 
-                    string thanks = "Thank you!";
-                    double thanksWidth = gfx.MeasureString(thanks, fontThanks).Width;
-                    gfx.DrawString(thanks, fontThanks, brushBlack, new XPoint(centerX - thanksWidth / 2, yPos));
+                    gfx.DrawString("Total:", fLargeTotal, brushBlack, new XPoint(right - 140, y));
+                    DrawStringRightAlignedPdf(gfx, $"P{displayTotal:N2}", fLargeTotal, brushBlack, right, y); y += 25;
+
+                    // 9. Payment Details
+                    gfx.DrawLine(penDashed, left, y, right, y); y += 15;
+
+                    gfx.DrawString("Payment Method:", fNormal, brushBlack, new XPoint(left, y));
+                    DrawStringRightAlignedPdf(gfx, transaction.PaymentMethod, fNormal, brushBlack, right, y); y += 15;
+
+                    if (transaction.PaymentMethod == "GCash" || transaction.PaymentMethod == "Hybrid")
+                    {
+                        gfx.DrawString("Reference No.:", fNormal, brushBlack, new XPoint(left, y));
+                        DrawStringRightAlignedPdf(gfx, transaction.GcashReferenceNumber ?? "N/A", fNormal, brushBlack, right, y); y += 15;
+                    }
+                    else if (transaction.PaymentMethod == "Cash")
+                    {
+                        gfx.DrawString("Amount Paid:", fNormal, brushBlack, new XPoint(left, y));
+                        DrawStringRightAlignedPdf(gfx, $"P{transaction.AmountPaid:N2}", fNormal, brushBlack, right, y); y += 15;
+                        gfx.DrawString("Change:", fNormal, brushBlack, new XPoint(left, y));
+                        DrawStringRightAlignedPdf(gfx, $"P{transaction.Change:N2}", fNormal, brushBlack, right, y); y += 15;
+                    }
+
+                    // 10. Footer
+                    y += 10;
+                    gfx.DrawLine(penSolid, left, y, right, y); y += 20;
+
+                    DrawStringCenteredPdf(gfx, "Thank you for visiting Ten Degrees Café!", new XFont("Arial", 10, XFontStyleEx.BoldItalic), brushBlack, center, y); y += 15;
+                    DrawStringCenteredPdf(gfx, "Come back soon!", fItalic, brushBlack, center, y);
                 }
 
                 // Save logic
@@ -3500,26 +3391,27 @@ namespace TenDegreesPOS_New
                             File.WriteAllBytes(saveDialog.FileName, pdfBytes);
                             MessageBox.Show($"Receipt saved successfully!\n\nLocation: {saveDialog.FileName}",
                                 "Receipt Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
-
-                            DialogResult openResult = MessageBox.Show("Would you like to open the PDF receipt?", "Open File",
-                                MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                            if (openResult == DialogResult.Yes)
-                            {
-                                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                                {
-                                    FileName = saveDialog.FileName,
-                                    UseShellExecute = true
-                                });
-                            }
                         }
                     }
                 }
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Error generating PDF receipt: {ex.Message}", "Error",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Error generating PDF receipt: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        // --- PDF Helper Methods ---
+        private void DrawStringCenteredPdf(XGraphics gfx, string text, XFont font, XBrush brush, double centerX, double y)
+        {
+            double width = gfx.MeasureString(text, font).Width;
+            gfx.DrawString(text, font, brush, new XPoint(centerX - (width / 2), y));
+        }
+
+        private void DrawStringRightAlignedPdf(XGraphics gfx, string text, XFont font, XBrush brush, double rightX, double y)
+        {
+            double width = gfx.MeasureString(text, font).Width;
+            gfx.DrawString(text, font, brush, new XPoint(rightX - width, y));
         }
 
         private void RefreshProductAvailability()
@@ -3620,25 +3512,25 @@ namespace TenDegreesPOS_New
         {
             bool applyDiscount = chkApplyDiscount?.Checked ?? false;
 
-            nudDiscountPercent!.Enabled = applyDiscount;
-            lblDiscountAmount!.Enabled = applyDiscount;
-            btnApplyDiscount!.Enabled = applyDiscount;
+            if (cmbDiscountType != null) cmbDiscountType.Enabled = applyDiscount;
+            if (lblDiscountAmount != null) lblDiscountAmount.Enabled = applyDiscount;
+            if (btnApplyDiscount != null) btnApplyDiscount.Enabled = applyDiscount;
 
             if (!applyDiscount)
             {
-                nudDiscountPercent.Value = 0;
                 UpdateTotalsWithDiscount(0);
             }
         }
 
-        private void NudDiscountPercent_ValueChanged(object sender, EventArgs e)
+        private void CmbDiscountType_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (chkApplyDiscount?.Checked == true)
             {
-                decimal discountPercent = nudDiscountPercent?.Value ?? 0;
-                decimal subTotal = cartItems.Sum(item => item.Price * item.Quantity);
-                decimal discountAmount = subTotal * (discountPercent / 100);
-                lblDiscountAmount!.Text = $"₱{discountAmount:N2}";
+                // The rate is hardcoded to 20% because the cashier cannot configure it
+                decimal discountRate = 0.20m;
+                decimal subTotal = cartItems.Sum(item => item.TotalPrice);
+                decimal discountAmount = subTotal * discountRate;
+                if (lblDiscountAmount != null) lblDiscountAmount.Text = $"₱{discountAmount:N2}";
             }
         }
 
@@ -3646,10 +3538,11 @@ namespace TenDegreesPOS_New
         {
             if (chkApplyDiscount?.Checked == true)
             {
-                decimal discountPercent = nudDiscountPercent?.Value ?? 0;
-                UpdateTotalsWithDiscount(discountPercent);
+                // The rate is hardcoded to 20% because the cashier cannot configure it
+                decimal discountRate = 0.20m;
+                UpdateTotalsWithDiscount(discountRate);
 
-                MessageBox.Show($"Discount of {discountPercent}% applied successfully!",
+                MessageBox.Show($"{(cmbDiscountType?.SelectedItem ?? "PWD/Senior")} discount of 20% applied successfully!",
                     "Discount Applied", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
@@ -3658,12 +3551,13 @@ namespace TenDegreesPOS_New
         {
             if (lblSubTotal == null || lblTax == null || lblDiscount == null || lblTotal == null) return;
 
-            decimal subTotal = cartItems.Sum(item => item.Price * item.Quantity);
-            decimal discountAmount = subTotal * (discountPercent / 100);
-            decimal discountedSubTotal = subTotal - discountAmount;
+            decimal subTotal = cartItems.Sum(item => item.TotalPrice);
+            decimal discountAmount = subTotal * discountPercent;
+            decimal total = subTotal - discountAmount;
+
+            // Tax is calculated on the discounted Total
             decimal taxRate = 0.12m;
-            decimal tax = discountedSubTotal * taxRate / (1 + taxRate);
-            decimal total = discountedSubTotal;
+            decimal tax = total * taxRate;
 
             lblSubTotal.Text = $"₱{subTotal:N2}";
             lblTax.Text = $"₱{tax:N2}";
@@ -3673,7 +3567,7 @@ namespace TenDegreesPOS_New
             currentDiscountAmount = discountAmount;
         }
 
-        
+
 
         private void BtnApplyPromo_Click(object sender, EventArgs e)
         {

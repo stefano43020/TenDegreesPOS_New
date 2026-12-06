@@ -42,6 +42,8 @@ namespace TenDegreesPOS_New
 
         private int? editingVariantIndex = null;
 
+        private System.Windows.Forms.Timer? productRefreshTimer;
+
         // ---- NEW: Reorder + Packaging Variant fields ----
         private NumericUpDown? nudReorderPoint;
         private TabControl? tcIngredientFormTabs;
@@ -52,6 +54,8 @@ namespace TenDegreesPOS_New
         private NumericUpDown? nudVariantCost;
         private Button? btnAddVariant;
         private List<PackagingVariant> currentVariants = new List<PackagingVariant>();
+
+        private string currentStockFilter = "All"; // Tracks "Low Stock" or "Out of Stock"
 
         private Button? btnMonitoring;
         // Order Cancellation Controls
@@ -1587,6 +1591,164 @@ namespace TenDegreesPOS_New
             RefreshRestockBadge();
         }
 
+        private void OpenRestockQueueInSupplierTab()
+        {
+            if (restockQueue.Count == 0) return;
+
+            try
+            {
+                // Create a summary UI for the user to review before generating POs
+                using (Form reviewDialog = new Form())
+                {
+                    reviewDialog.Text = "Review Restock Queue";
+                    reviewDialog.Size = new Size(600, 500);
+                    reviewDialog.StartPosition = FormStartPosition.CenterParent;
+                    reviewDialog.BackColor = DeepSeekSurface;
+                    reviewDialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    reviewDialog.MaximizeBox = false;
+                    reviewDialog.MinimizeBox = false;
+
+                    Label lblTitle = new Label { Text = "Consolidated Restock Queue", Font = new Font("Segoe UI", 16, FontStyle.Bold), ForeColor = DeepSeekText, Location = new Point(20, 20), AutoSize = true };
+                    Label lblInfo = new Label { Text = "Review the grouped items below. One Purchase Order will be created per supplier.", Font = new Font("Segoe UI", 10), ForeColor = DeepSeekTextMuted, Location = new Point(20, 50), AutoSize = true };
+
+                    DataGridView dgvReview = new DataGridView
+                    {
+                        Location = new Point(20, 80),
+                        Size = new Size(540, 300),
+                        BackgroundColor = DeepSeekBg,
+                        BorderStyle = BorderStyle.None,
+                        RowHeadersVisible = false,
+                        AllowUserToAddRows = false,
+                        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                        Font = new Font("Segoe UI", 10),
+                        ReadOnly = true,
+                        SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                        GridColor = DeepSeekBorder
+                    };
+                    dgvReview.EnableHeadersVisualStyles = false;
+                    dgvReview.ColumnHeadersDefaultCellStyle.BackColor = DeepSeekSidebar;
+                    dgvReview.ColumnHeadersDefaultCellStyle.ForeColor = DeepSeekText;
+                    dgvReview.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 10, FontStyle.Bold);
+                    dgvReview.RowsDefaultCellStyle.BackColor = DeepSeekSurface;
+                    dgvReview.RowsDefaultCellStyle.ForeColor = DeepSeekText;
+
+                    dgvReview.Columns.Add("Supplier", "Supplier");
+                    dgvReview.Columns.Add("Item", "Ingredient");
+                    dgvReview.Columns.Add("Qty", "Order Qty");
+
+                    foreach (var item in restockQueue)
+                    {
+                        dgvReview.Rows.Add(item.SupplierName, item.IngredientName, $"{item.Quantity:F1} {item.Unit}");
+                    }
+
+                    Button btnGenerate = new Button { Text = "Generate Purchase Orders", Location = new Point(20, 400), Size = new Size(220, 45), BackColor = DeepSeekSuccess, ForeColor = DeepSeekText, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 11, FontStyle.Bold), FlatAppearance = { BorderSize = 0 } };
+                    Button btnCancel = new Button { Text = "Cancel", Location = new Point(250, 400), Size = new Size(120, 45), BackColor = DeepSeekDanger, ForeColor = DeepSeekText, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 11, FontStyle.Bold), FlatAppearance = { BorderSize = 0 }, DialogResult = DialogResult.Cancel };
+
+                    btnGenerate.Click += (s, e) =>
+                    {
+                        try
+                        {
+                            var groups = restockQueue.GroupBy(r => r.SupplierId).ToList();
+                            int createdCount = 0;
+
+                            foreach (var group in groups)
+                            {
+                                var supplierId = group.Key;
+
+                                var order = new PurchaseOrder
+                                {
+                                    SupplierId = supplierId,
+                                    CreatedBy = userId,
+                                    Status = "Pending",
+                                    Notes = "Auto-generated from Restock Queue"
+                                };
+
+                                var items = new List<(int ingredientId, string ingredientName, decimal boxes, decimal quantity, string unit, string boxDisplayName, decimal boxQuantityPerUnit, decimal unitPrice, int? packagingVariantId)>();
+
+                                foreach (var qItem in group)
+                                {
+                                    var ing = dbService.GetIngredientById(qItem.IngredientId);
+                                    if (ing == null) continue;
+
+                                    PackagingVariant? variant = null;
+                                    using (var context = new POSDbContext())
+                                    {
+                                        variant = context.PackagingVariants.FirstOrDefault(v => v.IngredientId == ing.Id);
+                                    }
+
+                                    decimal baseQtyPerPack = 1;
+                                    int? variantId = null;
+                                    string boxDisplay = "Bulk";
+                                    string boxUnit = ing.Unit ?? "g";
+
+                                    if (variant != null)
+                                    {
+                                        baseQtyPerPack = UnitConverter.ConvertToBase(variant.Quantity, variant.Unit, ing.Unit ?? "g");
+                                        variantId = variant.Id;
+                                        boxDisplay = variant.VariantName;
+                                        boxUnit = variant.Unit;
+                                    }
+
+                                    decimal totalBaseQty = qItem.Quantity * baseQtyPerPack;
+
+                                    items.Add((
+                                        ingredientId: ing.Id,
+                                        ingredientName: ing.Name,
+                                        boxes: qItem.Quantity,
+                                        quantity: totalBaseQty,
+                                        unit: boxUnit,
+                                        boxDisplayName: boxDisplay,
+                                        boxQuantityPerUnit: baseQtyPerPack,
+                                        unitPrice: variant?.Cost ?? 0,
+                                        packagingVariantId: variantId
+                                    ));
+                                }
+
+                                if (items.Count > 0)
+                                {
+                                    using (var isolatedDb = new DatabaseService())
+                                    {
+                                        isolatedDb.CreatePurchaseOrder(order, items);
+                                    }
+                                    createdCount++;
+                                }
+                            }
+
+                            MessageBox.Show($"Successfully generated {createdCount} Purchase Order(s)!", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                            restockQueue.Clear();
+                            reviewDialog.DialogResult = DialogResult.OK;
+                            reviewDialog.Close();
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show($"Error generating orders: {ex.Message}\n\n{ex.InnerException?.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        }
+                    };
+
+                    reviewDialog.Controls.AddRange(new Control[] { lblTitle, lblInfo, dgvReview, btnGenerate, btnCancel });
+                    reviewDialog.ShowDialog();
+                }
+
+                // ▼▼▼ MOVE THIS OUTSIDE THE USING BLOCK ▼▼▼
+                // Now that the dialog is fully closed and disposed, we can safely navigate
+                if (restockQueue.Count == 0)
+                {
+                    RefreshRestockBadge();
+                    ShowSupplierManagement();
+                    if (tcSupplier != null && tcSupplier.TabPages.Count > 3)
+                    {
+                        tcSupplier.SelectedIndex = 3;
+                    }
+                }
+                // ▲▲▲ END OF FIX ▲▲▲
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"UI Error: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         private void RefreshRestockBadge()
         {
             if (pnlContent == null) return;
@@ -1659,108 +1821,6 @@ namespace TenDegreesPOS_New
             pnlRestockBadge.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             pnlRestockBadge.BringToFront();
             pnlRestockBadge.Visible = true;
-        }
-
-        private void OpenRestockQueueInSupplierTab()
-        {
-            if (restockQueue.Count == 0) return;
-
-            // Group queue by supplier
-            var groups = restockQueue
-                .GroupBy(r => r.SupplierId)
-                .Select(g => new
-                {
-                    SupplierId = g.Key,
-                    SupplierName = g.First().SupplierName,
-                    Items = g.ToList()
-                })
-                .ToList();
-
-            // Q3 = split by supplier and prompt
-            if (groups.Count > 1)
-            {
-                string summary = $"The queue spans {groups.Count} suppliers:\n\n";
-                foreach (var g in groups)
-                {
-                    summary += $"• {g.SupplierName}: {g.Items.Count} item(s)\n";
-                }
-                summary += "\nCreate one PO per supplier?";
-
-                var result = MessageBox.Show(summary, "Split Purchase Orders",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (result != DialogResult.Yes) return;
-            }
-
-            // Store the batch state
-            pendingBatchSupplierIds = groups.Select(g => g.SupplierId).ToList();
-            currentBatchSupplierId = pendingBatchSupplierIds[0];
-
-            // Jump to Supplier Management
-            ShowSupplierManagement();
-            if (tcSupplier != null && tcSupplier.TabPages.Count > 2)
-            {
-                tcSupplier.SelectedIndex = 2; // Create Purchase Order tab
-            }
-
-            // Use a small timer so the tab has time to render
-            System.Windows.Forms.Timer t = new System.Windows.Forms.Timer { Interval = 150 };
-            t.Tick += (s, e) =>
-            {
-                t.Stop();
-                LoadCurrentBatchSupplierIntoCart();
-            };
-            t.Start();
-        }
-
-        private void LoadCurrentBatchSupplierIntoCart()
-        {
-            if (currentBatchSupplierId == null) return;
-
-            // Clear cart first
-            orderCart.Clear();
-
-            // Get items for this supplier
-            var items = restockQueue.Where(r => r.SupplierId == currentBatchSupplierId.Value).ToList();
-
-            foreach (var item in items)
-            {
-                var ing = dbService.GetIngredientById(item.IngredientId);
-                if (ing == null) continue;
-
-                var inv = dbService.GetInventoryForIngredient(item.IngredientId);
-                decimal currentStock = inv?.Quantity ?? 0;
-
-                orderCart.Add(new PurchaseOrderCartItem
-                {
-                    IngredientId = item.IngredientId,
-                    IngredientName = item.IngredientName,
-                    Quantity = item.Quantity,
-                    Unit = item.Unit,
-                    SuggestedQuantity = Math.Max(0, ing.MinimumStock - currentStock),
-                    CurrentStock = currentStock,
-                    MinimumStock = ing.MinimumStock,
-                    IsCustomQuantity = true
-
-                });
-            }
-
-            // Select the supplier in the combo
-            if (cmbSupplierSelect != null)
-            {
-                cmbSupplierSelect.SelectedIndexChanged -= null; // no-op, kept for clarity
-                foreach (Supplier s in cmbSupplierSelect.Items)
-                {
-                    if (s.Id == currentBatchSupplierId.Value)
-                    {
-                        cmbSupplierSelect.SelectedItem = s;
-                        break;
-                    }
-                }
-                // Reload ingredient list for this supplier
-                LoadIngredientsForOrder();
-            }
-
-            RefreshOrderCart();
         }
 
         // Helper class for storing chart data
@@ -1848,7 +1908,7 @@ namespace TenDegreesPOS_New
 
                     Panel card = new Panel
                     {
-                        Size = new Size(630, 150),
+                        Size = new Size(630, 170), // Increased height to fit the stock label
                         BackColor = DeepSeekSurface,
                         Margin = new Padding(0, 0, 0, 10),
                         Tag = product,
@@ -1885,7 +1945,26 @@ namespace TenDegreesPOS_New
                         AutoSize = true
                     };
 
-                    int yOffset = 0;
+                    // Calculate Stock
+                    string? sizeToCheck = product.HasSizes ? "Small" : null;
+                    int availableStock = GetMaxOrderableQuantity(product, sizeToCheck);
+                    bool hasRecipe = product.ProductIngredients != null && product.ProductIngredients.Any();
+
+                    string stockText = availableStock > 0 ? $"Available: {availableStock}" : (hasRecipe ? "Out of Stock" : "No Recipe");
+                    Color stockColor = availableStock > 0 ? DeepSeekSuccess : (hasRecipe ? DeepSeekDanger : DeepSeekWarning);
+
+                    Label lblStock = new Label
+                    {
+                        Text = stockText,
+                        Font = new Font("Segoe UI", 11, FontStyle.Bold),
+                        ForeColor = stockColor,
+                        Location = new Point(12, 57),
+                        AutoSize = true
+                    };
+                    card.Controls.Add(lblStock);
+
+                    int yOffset = 20; // Push the rest down
+
                     if (product.HasSizes)
                     {
                         Label lblSizes = new Label
@@ -1893,11 +1972,11 @@ namespace TenDegreesPOS_New
                             Text = $"S: ₱{product.PriceSmall?.ToString("F2") ?? "0.00"}   M: ₱{product.PriceMedium?.ToString("F2") ?? "0.00"}   L: ₱{product.PriceLarge?.ToString("F2") ?? "0.00"}",
                             Font = new Font("Segoe UI", 10, FontStyle.Bold),
                             ForeColor = DeepSeekAccent,
-                            Location = new Point(12, 57),
+                            Location = new Point(12, 80),
                             AutoSize = true
                         };
                         card.Controls.Add(lblSizes);
-                        yOffset = 20;
+                        yOffset = 40;
                     }
                     else
                     {
@@ -1916,7 +1995,7 @@ namespace TenDegreesPOS_New
                     {
                         Text = "Edit",
                         Size = new Size(80, 32),
-                        Location = new Point(12, 80 + yOffset),
+                        Location = new Point(12, 90 + yOffset),
                         BackColor = DeepSeekAccent,
                         ForeColor = DeepSeekText,
                         FlatStyle = FlatStyle.Flat,
@@ -1930,7 +2009,7 @@ namespace TenDegreesPOS_New
                     {
                         Text = "Inventory",
                         Size = new Size(100, 32),
-                        Location = new Point(100, 80 + yOffset),
+                        Location = new Point(100, 90 + yOffset),
                         BackColor = DeepSeekInfo,
                         ForeColor = DeepSeekText,
                         FlatStyle = FlatStyle.Flat,
@@ -1940,23 +2019,7 @@ namespace TenDegreesPOS_New
                     };
                     btnViewIngredients.Click += BtnViewIngredients_Click!;
 
-                    // ▼▼▼ HIDDEN DELETE BUTTON ▼▼▼
-                    //Button btnDelete = new Button
-                    //{
-                    //    Text = "Delete",
-                    //    Size = new Size(80, 32),
-                    //    Location = new Point(210, 80 + yOffset),
-                    //    BackColor = DeepSeekDanger,
-                    //    ForeColor = DeepSeekText,
-                    //    FlatStyle = FlatStyle.Flat,
-                    //    Font = new Font("Segoe UI", 9, FontStyle.Bold),
-                    //    Tag = product,
-                    //    FlatAppearance = { BorderSize = 0 }
-                    //};
-                    //btnDelete.Click += BtnDeleteProduct_Click!;
-
                     card.Controls.AddRange(new Control[] { lblName, lblCategory, btnEdit, btnViewIngredients });
-                    // ▲▲▲ END OF HIDDEN DELETE BUTTON ▲▲▲
                     flpProducts.Controls.Add(card);
                 }
             }
@@ -1966,6 +2029,62 @@ namespace TenDegreesPOS_New
                 flpProducts.ResumeLayout();
                 _isLoadingProducts = false;
                 // ▲▲▲ END OF FIX ▲▲▲
+            }
+        }
+
+        private decimal GetRequiredQtyPerUnit(ProductIngredient pi, bool hasSizes, string? size)
+        {
+            if (!hasSizes || string.IsNullOrWhiteSpace(size))
+                return pi.Quantity;
+
+            switch (size.Trim().ToLowerInvariant())
+            {
+                case "small":
+                    return pi.QuantitySmall ?? pi.Quantity;
+                case "medium":
+                    return pi.QuantityMedium ?? pi.Quantity;
+                case "large":
+                    return pi.QuantityLarge ?? pi.Quantity;
+                default:
+                    return pi.Quantity;
+            }
+        }
+
+        private int GetMaxOrderableQuantity(Product product, string? selectedSize = null)
+        {
+            try
+            {
+                var fullProduct = dbService.GetProductById(product.Id);
+                if (fullProduct?.ProductIngredients == null || !fullProduct.ProductIngredients.Any())
+                    return 0;
+
+                var freshInventory = dbService.GetAllInventory()
+                    .ToDictionary(i => i.IngredientId ?? 0, i => i.Quantity);
+
+                int? maxQty = null;
+
+                foreach (var pi in fullProduct.ProductIngredients)
+                {
+                    if (pi.IngredientId <= 0) continue;
+
+                    if (!string.IsNullOrEmpty(pi.RequiredSize) && pi.RequiredSize != selectedSize)
+                        continue;
+
+                    decimal perUnit = GetRequiredQtyPerUnit(pi, product.HasSizes, selectedSize);
+                    if (perUnit <= 0) return 0;
+
+                    decimal available = freshInventory.TryGetValue(pi.IngredientId, out var q) ? q : 0;
+                    int canMake = (int)Math.Floor(available / perUnit);
+                    maxQty = maxQty.HasValue ? Math.Min(maxQty.Value, canMake) : canMake;
+
+                    if (maxQty.Value <= 0) return 0;
+                }
+
+                return maxQty ?? 0;
+            }
+            catch
+            {
+                return 0;
             }
         }
 
@@ -3168,6 +3287,24 @@ namespace TenDegreesPOS_New
                 if (pnlIngredientPanel != null) pnlIngredientPanel.BringToFront();
                 RefreshIngredientsGrid();
             }
+
+            // Setup auto-refresh timer for product availability
+            if (productRefreshTimer != null)
+            {
+                productRefreshTimer.Stop();
+                productRefreshTimer.Dispose();
+            }
+
+            productRefreshTimer = new System.Windows.Forms.Timer { Interval = 10000 }; // 10 seconds
+            productRefreshTimer.Tick += (s, e) =>
+            {
+                if (_isLoadingProducts) return;
+                if (flpProducts != null && flpProducts.Visible)
+                {
+                    LoadProductCards();
+                }
+            };
+            productRefreshTimer.Start();
 
             pnlContent.Resize += (s, e) =>
             {
@@ -5692,6 +5829,8 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
 
             var ingredients = dbService.GetAllIngredients();
             var inventory = dbService.GetAllInventory();
+
+            // We recalculate these dynamically in the button clicks, but we need initial values
             int totalIngredients = ingredients.Count(i => i.ItemType == "Ingredient" || i.ItemType == null);
             int totalMaterials = ingredients.Count(i => i.ItemType == "Material");
             int lowStockCount = 0, outOfStockCount = 0;
@@ -5706,9 +5845,43 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
 
             Label lblTotalIng = new Label { Text = $"Ingredients: {totalIngredients}", Font = new Font("Segoe UI", 12, FontStyle.Bold), ForeColor = DeepSeekText, Location = new Point(30, 30), AutoSize = true };
             Label lblTotalMat = new Label { Text = $"Materials: {totalMaterials}", Font = new Font("Segoe UI", 12, FontStyle.Bold), ForeColor = DeepSeekInfo, Location = new Point(200, 30), AutoSize = true };
-            Label lblLowStock = new Label { Text = $"Low Stock: {lowStockCount}", Font = new Font("Segoe UI", 12, FontStyle.Bold), ForeColor = DeepSeekWarning, Location = new Point(380, 30), AutoSize = true };
-            Label lblOutOfStock = new Label { Text = $"Out of Stock: {outOfStockCount}", Font = new Font("Segoe UI", 12, FontStyle.Bold), ForeColor = DeepSeekDanger, Location = new Point(550, 30), AutoSize = true };
-            pnlStats.Controls.AddRange(new Control[] { lblTotalIng, lblTotalMat, lblLowStock, lblOutOfStock });
+
+            // Changed to clickable buttons with visual hover states
+            Button btnLowStock = new Button
+            {
+                Text = $"Low Stock: {lowStockCount}",
+                Font = new Font("Segoe UI", 12, FontStyle.Bold),
+                ForeColor = DeepSeekWarning,
+                Location = new Point(360, 22),
+                Size = new Size(160, 35),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.Transparent,
+                Cursor = Cursors.Hand
+            };
+            btnLowStock.FlatAppearance.BorderSize = 0;
+            btnLowStock.Click += (s, e) => {
+                currentStockFilter = (currentStockFilter == "Low") ? "All" : "Low";
+                LoadIngredientLibrary();
+            };
+
+            Button btnOutOfStock = new Button
+            {
+                Text = $"Out of Stock: {outOfStockCount}",
+                Font = new Font("Segoe UI", 12, FontStyle.Bold),
+                ForeColor = DeepSeekDanger,
+                Location = new Point(530, 22),
+                Size = new Size(180, 35),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.Transparent,
+                Cursor = Cursors.Hand
+            };
+            btnOutOfStock.FlatAppearance.BorderSize = 0;
+            btnOutOfStock.Click += (s, e) => {
+                currentStockFilter = (currentStockFilter == "Out") ? "All" : "Out";
+                LoadIngredientLibrary();
+            };
+
+            pnlStats.Controls.AddRange(new Control[] { lblTotalIng, lblTotalMat, btnLowStock, btnOutOfStock });
 
             // 3. Search & Actions Panel
             Panel pnlSearch = new Panel
@@ -6087,7 +6260,7 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
             {
                 if (!string.IsNullOrEmpty(searchText) && !ingredient.Name.ToLower().Contains(searchText)) continue;
 
-                // Apply the new dropdown filter
+                // Apply the dropdown filter
                 if (filterText == "Ingredients" && ingredient.ItemType == "Material") continue;
                 if (filterText == "Materials" && ingredient.ItemType != "Material") continue;
 
@@ -6102,6 +6275,11 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
                 else if (currentStock <= 0) statusText = "Out of Stock";
                 else if (currentStock <= lowStockThreshold) statusText = "Low Stock";
                 else statusText = "In Stock";
+
+                // ▼▼▼ APPLY THE NEW CLICK FILTERS ▼▼▼
+                if (currentStockFilter == "Low" && statusText != "Low Stock") continue;
+                if (currentStockFilter == "Out" && statusText != "Out of Stock") continue;
+                // ▲▲▲ END OF FILTERS ▲▲▲
 
                 int rowIndex = dgvIngredientLibrary.Rows.Add(
                     ingredient.Name,
@@ -8631,7 +8809,7 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
             Panel pnlSupplierInfo = new Panel
             {
                 Location = new Point(0, 0),
-                Size = new Size(1300, 90), // Fixed width to fit inside pnlMain
+                Size = new Size(1300, 90),
                 BackColor = DeepSeekSurface,
                 BorderStyle = BorderStyle.FixedSingle
             };
@@ -8742,7 +8920,6 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
                 var ing = dbService.GetIngredientById(ingId);
                 if (ing == null) return;
 
-                // Open the packaging selection dialog
                 ShowAddToOrderDialog(ing);
             };
 
@@ -8763,12 +8940,14 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
             dgvOrderCart = CreateDataGridView(new Point(15, 50), new Size(500, 450));
             dgvOrderCart.Columns.Clear();
             dgvOrderCart.Columns.Add("IngredientId", "ID");
+            dgvOrderCart.Columns.Add("Supplier", "Supplier");
             dgvOrderCart.Columns.Add("Name", "Ingredient");
             dgvOrderCart.Columns.Add("Qty", "Qty");
             dgvOrderCart.Columns.Add("Unit", "Unit");
 
             dgvOrderCart.Columns["IngredientId"].Visible = false;
-            dgvOrderCart.Columns["Name"].FillWeight = 45;
+            dgvOrderCart.Columns["Supplier"].FillWeight = 30;
+            dgvOrderCart.Columns["Name"].FillWeight = 40;
             dgvOrderCart.Columns["Qty"].FillWeight = 15;
             dgvOrderCart.Columns["Unit"].FillWeight = 15;
 
@@ -8784,38 +8963,13 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
             Button btnRemoveFromCart = new Button { Text = "Remove", Location = new Point(15, 15), Size = new Size(100, 30), BackColor = DeepSeekDanger, ForeColor = DeepSeekText, FlatStyle = FlatStyle.Flat, FlatAppearance = { BorderSize = 0 } };
             btnRemoveFromCart.Click += BtnRemoveFromCart_Click!;
 
-            Label lblTotalLabel = new Label { Text = "Total Amount:", Font = new Font("Segoe UI", 11, FontStyle.Bold), ForeColor = DeepSeekTextMuted, Location = new Point(130, 20), AutoSize = true };
-            Label lblTotalCost = new Label { Text = "₱0.00", Font = new Font("Segoe UI", 14, FontStyle.Bold), ForeColor = DeepSeekSuccess, Location = new Point(250, 16), AutoSize = true, Name = "lblTotalCost" };
+            Label lblTotalLabel = new Label { Text = "Total Suppliers:", Font = new Font("Segoe UI", 11, FontStyle.Bold), ForeColor = DeepSeekTextMuted, Location = new Point(130, 20), AutoSize = true };
+            Label lblTotalCost = new Label { Text = "0", Font = new Font("Segoe UI", 14, FontStyle.Bold), ForeColor = DeepSeekSuccess, Location = new Point(250, 16), AutoSize = true, Name = "lblTotalCost" };
 
-            btnSubmitOrder = new Button { Text = "Create PO", Location = new Point(375, 15), Size = new Size(110, 30), BackColor = DeepSeekSuccess, ForeColor = DeepSeekText, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9, FontStyle.Bold), FlatAppearance = { BorderSize = 0 } };
+            btnSubmitOrder = new Button { Text = "Create POs", Location = new Point(360, 12), Size = new Size(125, 35), BackColor = DeepSeekSuccess, ForeColor = DeepSeekText, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 10, FontStyle.Bold), FlatAppearance = { BorderSize = 0 } };
             btnSubmitOrder.Click += BtnSubmitOrder_Click!;
 
-            btnCancelOrder = new Button { Text = "Clear", Location = new Point(375, 15), Size = new Size(110, 30), BackColor = DeepSeekWarning, ForeColor = DeepSeekText, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9, FontStyle.Bold), FlatAppearance = { BorderSize = 0 } };
-
-            // Since we have limited space, let's stack the Create/Clear buttons a bit differently or replace the Clear button with a smaller one.
-            // I'll place Create PO on the right, and Clear next to Remove.
-            btnCancelOrder.Location = new Point(125, 15);
-            btnCancelOrder.Text = "Clear Cart";
-            btnCancelOrder.Click += (s, e) => { orderCart.Clear(); RefreshOrderCart(); };
-
-            btnSubmitOrder.Location = new Point(370, 15);
-            btnSubmitOrder.Size = new Size(115, 30);
-
-            pnlCartAction.Controls.AddRange(new Control[] { btnRemoveFromCart, btnCancelOrder, lblTotalLabel, lblTotalCost, btnSubmitOrder });
-
-            // Wait, space is tight. Let's adjust the bottom panel to be taller to fit everything nicely.
-            pnlCartAction.Height = 90;
-            pnlCartAction.Location = new Point(15, 490);
-
-            lblTotalLabel.Location = new Point(15, 60);
-            lblTotalCost.Location = new Point(130, 55);
-
-            btnRemoveFromCart.Location = new Point(15, 15);
-            btnCancelOrder.Location = new Point(125, 15);
-            btnSubmitOrder.Location = new Point(360, 15);
-
-            // Adjust the grid height to match the shorter action panel
-            dgvOrderCart.Height = 420;
+            pnlCartAction.Controls.AddRange(new Control[] { btnRemoveFromCart, lblTotalLabel, lblTotalCost, btnSubmitOrder });
 
             pnlRight.Controls.AddRange(new Control[] { lblCart, dgvOrderCart, pnlCartAction });
 
@@ -8937,11 +9091,15 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
 
                 if (qtyDialog.ShowDialog() == DialogResult.OK)
                 {
+                    var selectedSupplier = cmbSupplierSelect.SelectedItem as Supplier;
+                    if (selectedSupplier == null) return;
+
                     var selectedVariant = variants[cmbPack.SelectedIndex];
                     decimal baseQtyPerPack = UnitConverter.ConvertToBase(selectedVariant.Quantity, selectedVariant.Unit, ingredient.Unit ?? "g");
                     decimal totalBaseQty = baseQtyPerPack * nudQty.Value;
 
                     var existingItem = orderCart.FirstOrDefault(item =>
+                        item.SupplierId == selectedSupplier.Id &&
                         item.IngredientId == ingredient.Id &&
                         item.PackagingVariantId == (selectedVariant.Id == 0 ? null : selectedVariant.Id));
 
@@ -8954,6 +9112,8 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
                     {
                         orderCart.Add(new PurchaseOrderCartItem
                         {
+                            SupplierId = selectedSupplier.Id,
+                            SupplierName = selectedSupplier.Name,
                             IngredientId = ingredient.Id,
                             IngredientName = ingredient.Name,
                             PackagingVariantId = selectedVariant.Id == 0 ? null : selectedVariant.Id,
@@ -8961,7 +9121,7 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
                             Quantity = nudQty.Value,
                             BaseQuantity = totalBaseQty,
                             Unit = ingredient.Unit ?? "g",
-                            UnitPrice = selectedVariant.Cost // Brings the price in!
+                            UnitPrice = selectedVariant.Cost
                         });
                     }
 
@@ -9515,86 +9675,86 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
 
             foreach (var item in orderCart)
             {
-                // Cost is number of packs * price per pack
                 decimal lineTotal = item.Quantity * item.UnitPrice;
                 totalCost += lineTotal;
 
-                // Format the display to show both the packs and the base quantity
                 string displayQty = $"{item.Quantity:F1} ({item.BaseQuantity:F1} {item.Unit})";
 
-                // ▼▼▼ UPDATED TO 4 COLUMNS ▼▼▼
                 dgvOrderCart.Rows.Add(
                     item.IngredientId,
+                    item.SupplierName,
                     item.IngredientName,
                     displayQty,
                     item.VariantName
                 );
-                // ▲▲▲ END OF UPDATE ▲▲▲
             }
+
+            // Count unique suppliers in the cart
+            int uniqueSuppliers = orderCart.Select(x => x.SupplierId).Distinct().Count();
 
             var lblTotalCost = pnlContent?.Controls.Find("lblTotalCost", true).FirstOrDefault() as Label;
             if (lblTotalCost != null)
             {
-                // Since we removed the visible costs, you can either hide the total completely 
-                // or leave it as 0 since price is now determined at receiving. 
-                // If you want to hide it entirely, just comment out the line below:
-                // lblTotalCost.Text = $"₱{totalCost:N2}"; 
-                lblTotalCost.Text = "₱0.00"; // Or leave this to keep the UI layout intact
+                lblTotalCost.Text = uniqueSuppliers.ToString();
             }
         }
 
         private void BtnSubmitOrder_Click(object sender, EventArgs e)
         {
-            if (cmbSupplierSelect?.SelectedItem == null)
-            {
-                MessageBox.Show("Please select a supplier.", "No Supplier", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
             if (orderCart.Count == 0)
             {
                 MessageBox.Show("No items in the order.", "Empty Order", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            var supplier = cmbSupplierSelect.SelectedItem as Supplier;
-            if (supplier == null) return;
-
             try
             {
-                var order = new PurchaseOrder
+                var groups = orderCart.GroupBy(item => item.SupplierId).ToList();
+                int createdCount = 0;
+
+                foreach (var group in groups)
                 {
-                    SupplierId = supplier.Id,
-                    CreatedBy = userId,
-                    Notes = $"Purchase order from {supplier.Name}",
-                    Status = "Pending"
-                };
+                    var supplierId = group.Key;
 
-                var items = orderCart.Select(item => {
-                    decimal baseQtyPerPack = 1;
-                    if (item.Quantity > 0)
+                    var order = new PurchaseOrder
                     {
-                        baseQtyPerPack = item.BaseQuantity / item.Quantity;
+                        SupplierId = supplierId,
+                        CreatedBy = userId,
+                        Notes = "Manual Purchase Order",
+                        Status = "Pending"
+                    };
+
+                    var items = group.Select(item => {
+                        decimal baseQtyPerPack = 1;
+                        if (item.Quantity > 0)
+                        {
+                            baseQtyPerPack = item.BaseQuantity / item.Quantity;
+                        }
+
+                        string packUnit = item.VariantName.Contains("kg") ? "kg" : "g";
+
+                        return (
+                            ingredientId: item.IngredientId,
+                            ingredientName: item.IngredientName,
+                            boxes: item.Quantity,
+                            quantity: item.BaseQuantity,
+                            unit: packUnit,
+                            boxDisplayName: item.VariantName,
+                            boxQuantityPerUnit: baseQtyPerPack,
+                            unitPrice: item.UnitPrice,
+                            packagingVariantId: item.PackagingVariantId
+                        );
+                    }).ToList();
+
+                    // Use isolated context for fast background processing
+                    using (var isolatedDb = new DatabaseService())
+                    {
+                        isolatedDb.CreatePurchaseOrder(order, items);
                     }
+                    createdCount++;
+                }
 
-                    string packUnit = item.VariantName.Contains("kg") ? "kg" : "g";
-
-                    return (
-                        ingredientId: item.IngredientId,
-                        ingredientName: item.IngredientName,
-                        boxes: item.Quantity,
-                        quantity: item.BaseQuantity,
-                        unit: packUnit,
-                        boxDisplayName: item.VariantName,
-                        boxQuantityPerUnit: baseQtyPerPack,
-                        unitPrice: item.UnitPrice,
-                        packagingVariantId: item.PackagingVariantId // <-- ADD
-                    );
-                }).ToList();
-
-                var savedOrder = dbService.CreatePurchaseOrder(order, items);
-
-                MessageBox.Show($"Purchase Order #{savedOrder.OrderNumber} created successfully!\nTotal Quantity: {orderCart.Sum(i => i.BaseQuantity):F1} {orderCart.FirstOrDefault()?.Unit ?? "units"}",
+                MessageBox.Show($"Successfully created {createdCount} Purchase Order(s)!",
                     "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
 
                 orderCart.Clear();
@@ -9603,58 +9763,15 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
 
                 if (tcSupplier != null && tcSupplier.TabPages.Count > 3)
                 {
-                    tcSupplier.SelectedIndex = 3;
-                }
-                // If we're in a multi-supplier batch, advance to the next group
-                if (pendingBatchSupplierIds != null && pendingBatchSupplierIds.Count > 1)
-                {
-                    pendingBatchSupplierIds.RemoveAt(0);
-
-                    // Remove the just-created supplier's items from the restock queue
-                    restockQueue.RemoveAll(r => r.SupplierId == currentBatchSupplierId);
-
-                    if (pendingBatchSupplierIds.Count > 0)
-                    {
-                        currentBatchSupplierId = pendingBatchSupplierIds[0];
-
-                        MessageBox.Show(
-                            $"PO created. Next supplier: {restockQueue.FirstOrDefault(r => r.SupplierId == currentBatchSupplierId)?.SupplierName ?? "next"}",
-                            "Batch Order", MessageBoxButtons.OK, MessageBoxIcon.Information);
-
-                        // Jump back to the Create Purchase Order tab
-                        tcSupplier!.SelectedIndex = 2;
-
-                        System.Windows.Forms.Timer t = new System.Windows.Forms.Timer { Interval = 200 };
-                        t.Tick += (s, e) =>
-                        {
-                            t.Stop();
-                            LoadCurrentBatchSupplierIntoCart();
-                        };
-                        t.Start();
-                    }
-                    else
-                    {
-                        // Batch complete
-                        currentBatchSupplierId = null;
-                        pendingBatchSupplierIds = null;
-                        restockQueue.Clear();
-                        MessageBox.Show("Batch complete. All purchase orders have been created.",
-                            "Batch Order", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    }
-                }
-                else
-                {
-                    // Single PO — clear the queue entirely
-                    restockQueue.Clear();
-                    currentBatchSupplierId = null;
-                    pendingBatchSupplierIds = null;
+                    tcSupplier.SelectedIndex = 3; // Jump to POs List
                 }
 
+                restockQueue.Clear();
                 RefreshRestockBadge();
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Error creating purchase order: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Error creating purchase orders: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -10408,11 +10525,34 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
 
         #region Navigation
 
-        private void BtnDashboard_Click(object sender, EventArgs e) => ShowDashboard();
-        private void BtnProduct_Click(object sender, EventArgs e) => ShowProductManagement();
-        private void BtnIngredients_Click(object sender, EventArgs e) => ShowIngredientLibrary();
-        private void BtnStaff_Click(object sender, EventArgs e) => ShowStaffManagement();
-        private void BtnSupplier_Click(object sender, EventArgs e) => ShowSupplierManagement();
+        private void BtnDashboard_Click(object sender, EventArgs e)
+        {
+            if (productRefreshTimer != null) productRefreshTimer.Stop();
+            ShowDashboard();
+        }
+
+        private void BtnProduct_Click(object sender, EventArgs e)
+        {
+            ShowProductManagement();
+        }
+
+        private void BtnIngredients_Click(object sender, EventArgs e)
+        {
+            if (productRefreshTimer != null) productRefreshTimer.Stop();
+            ShowIngredientLibrary();
+        }
+
+        private void BtnStaff_Click(object sender, EventArgs e)
+        {
+            if (productRefreshTimer != null) productRefreshTimer.Stop();
+            ShowStaffManagement();
+        }
+
+        private void BtnSupplier_Click(object sender, EventArgs e)
+        {
+            if (productRefreshTimer != null) productRefreshTimer.Stop();
+            ShowSupplierManagement();
+        }
 
         #endregion
 
@@ -10424,15 +10564,17 @@ tabPage.Controls.AddRange(new Control[] { pnlSearch, pnlGrid, pnlCancel });
 
         private class PurchaseOrderCartItem
         {
+            public int SupplierId { get; set; }
+            public string SupplierName { get; set; } = string.Empty;
+
             public int IngredientId { get; set; }
             public string IngredientName { get; set; } = string.Empty;
 
-            // NEW: Packaging Variant info
             public int? PackagingVariantId { get; set; }
             public string VariantName { get; set; } = "Bulk";
 
-            public decimal Quantity { get; set; } // The qty in packs (e.g., 2 packs)
-            public decimal BaseQuantity { get; set; } // The qty in base units (e.g., 1000g)
+            public decimal Quantity { get; set; }
+            public decimal BaseQuantity { get; set; }
 
             public string Unit { get; set; } = string.Empty;
             public decimal SuggestedQuantity { get; set; } = 0;

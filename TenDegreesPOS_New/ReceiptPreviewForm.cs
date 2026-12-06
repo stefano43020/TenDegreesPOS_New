@@ -14,11 +14,8 @@ namespace TenDegreesPOS_New
 
         // DeepSeek Colors
         private readonly Color DeepSeekBg = Color.FromArgb(25, 27, 31);
-        private readonly Color DeepSeekSurface = Color.FromArgb(32, 35, 39);
-        private readonly Color DeepSeekText = Color.FromArgb(236, 237, 238);
-        private readonly Color DeepSeekTextMuted = Color.FromArgb(148, 155, 164);
-        private readonly Color DeepSeekBorder = Color.FromArgb(47, 51, 58);
         private readonly Color DeepSeekSuccess = Color.FromArgb(16, 185, 129);
+        private readonly Color DeepSeekDanger = Color.FromArgb(239, 68, 68);
 
         public ReceiptPreviewForm(Transaction transaction, string cashierName, Action<Transaction> onPrintAction)
         {
@@ -27,7 +24,7 @@ namespace TenDegreesPOS_New
             _onPrint = onPrintAction;
 
             this.Text = "Receipt Preview";
-            this.Size = new Size(420, 700);
+            this.Size = new Size(460, 850);
             this.StartPosition = FormStartPosition.CenterParent;
             this.BackColor = DeepSeekBg;
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -43,138 +40,15 @@ namespace TenDegreesPOS_New
             Panel pnlPaper = new Panel
             {
                 Location = new Point(20, 20),
-                Size = new Size(360, 550),
+                Size = new Size(400, 700),
                 BackColor = Color.White,
                 AutoScroll = true
             };
 
-            int y = 20;
-            int leftMargin = 20;
-            int rightMargin = 340;
-
-            // Header
-            pnlPaper.Controls.Add(CreateLabel("TEN DEGREES CAFE", 16, FontStyle.Bold, Color.Black, new Point(leftMargin, y), true));
-            y += 25;
-            pnlPaper.Controls.Add(CreateLabel("Commonwealth Avenue, Quezon City", 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), true));
-            y += 15;
-            pnlPaper.Controls.Add(CreateLabel("VAT REG TIN# 123-456-789-00012", 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), true));
-            y += 20;
-
-            // Divider
-            pnlPaper.Controls.Add(CreateDivider(leftMargin, y, 320));
-            y += 15;
-
-            // Info
-            pnlPaper.Controls.Add(CreateLabel($"SI #: {_transaction.TransactionNumber}", 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-            pnlPaper.Controls.Add(CreateLabel($"Cashier: {_cashierName}", 9, FontStyle.Regular, Color.Black, new Point(180, y), false));
-            y += 15;
-            pnlPaper.Controls.Add(CreateLabel($"Date: {_transaction.TransactionDate:MM/dd/yyyy HH:mm}", 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-            y += 20;
-
-            // Divider
-            pnlPaper.Controls.Add(CreateDivider(leftMargin, y, 320));
-            y += 10;
-
-            // Headers
-            pnlPaper.Controls.Add(CreateLabel("Item", 9, FontStyle.Bold, Color.Black, new Point(leftMargin, y), false));
-            pnlPaper.Controls.Add(CreateLabel("Qty", 9, FontStyle.Bold, Color.Black, new Point(200, y), false));
-            pnlPaper.Controls.Add(CreateLabel("Price", 9, FontStyle.Bold, Color.Black, new Point(240, y), false));
-            pnlPaper.Controls.Add(CreateLabel("Total", 9, FontStyle.Bold, Color.Black, new Point(290, y), false));
-            y += 15;
-
-            pnlPaper.Controls.Add(CreateDivider(leftMargin, y, 320));
-            y += 10;
-
-            // Items
-            var items = _transaction.TransactionItems;
-            if (items == null || items.Count == 0)
+            pnlPaper.Paint += (s, e) =>
             {
-                // Fetch items if not included in the transaction object
-                var dbService = new DatabaseService();
-                items = dbService.GetTransactionById(_transaction.Id)?.TransactionItems;
-            }
-
-            if (items != null)
-            {
-                foreach (var item in items)
-                {
-                    string itemName = item.Product?.Name ?? "Unknown";
-                    if (!string.IsNullOrEmpty(item.Size)) itemName += $" ({item.Size})";
-
-                    pnlPaper.Controls.Add(CreateLabel(itemName, 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-                    pnlPaper.Controls.Add(CreateLabel(item.Quantity.ToString(), 9, FontStyle.Regular, Color.Black, new Point(200, y), false));
-                    pnlPaper.Controls.Add(CreateLabel($"₱{item.UnitPrice:F2}", 9, FontStyle.Regular, Color.Black, new Point(240, y), false));
-                    pnlPaper.Controls.Add(CreateLabel($"₱{item.TotalPrice:F2}", 9, FontStyle.Regular, Color.Black, new Point(290, y), false));
-                    y += 18;
-                }
-            }
-
-            // Divider
-            pnlPaper.Controls.Add(CreateDivider(leftMargin, y, 320));
-            y += 15;
-
-            // Totals
-            pnlPaper.Controls.Add(CreateLabel("Subtotal:", 9, FontStyle.Regular, Color.Black, new Point(200, y), false));
-            pnlPaper.Controls.Add(CreateLabel($"₱{_transaction.SubTotal:F2}", 9, FontStyle.Regular, Color.Black, new Point(290, y), false));
-            y += 18;
-
-            if (_transaction.Discount > 0)
-            {
-                pnlPaper.Controls.Add(CreateLabel("Discount:", 9, FontStyle.Regular, Color.Black, new Point(200, y), false));
-                pnlPaper.Controls.Add(CreateLabel($"-₱{_transaction.Discount:F2}", 9, FontStyle.Regular, Color.Black, new Point(290, y), false));
-                y += 18;
-            }
-
-            pnlPaper.Controls.Add(CreateLabel("VAT (12%):", 9, FontStyle.Regular, Color.Black, new Point(200, y), false));
-            pnlPaper.Controls.Add(CreateLabel($"₱{_transaction.Tax:F2}", 9, FontStyle.Regular, Color.Black, new Point(290, y), false));
-            y += 18;
-
-            // Total
-            pnlPaper.Controls.Add(CreateLabel("TOTAL DUE:", 11, FontStyle.Bold, Color.Black, new Point(200, y), false));
-            pnlPaper.Controls.Add(CreateLabel($"₱{_transaction.Total:F2}", 11, FontStyle.Bold, Color.Black, new Point(290, y), false));
-            y += 25;
-
-            // Payment Details
-            if (_transaction.PaymentMethod == "Hybrid")
-            {
-                pnlPaper.Controls.Add(CreateLabel("Payment (Hybrid)", 9, FontStyle.Bold, Color.Black, new Point(leftMargin, y), false));
-                y += 15;
-                pnlPaper.Controls.Add(CreateLabel($"  Cash: ₱{_transaction.CashPortion:F2}", 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-                y += 15;
-                pnlPaper.Controls.Add(CreateLabel($"  GCash: ₱{_transaction.GcashPortion:F2}", 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-                y += 15;
-                if (!string.IsNullOrEmpty(_transaction.GcashReferenceNumber))
-                {
-                    pnlPaper.Controls.Add(CreateLabel($"  Ref #: {_transaction.GcashReferenceNumber}", 8, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-                    y += 15;
-                }
-            }
-            else if (_transaction.PaymentMethod == "GCash")
-            {
-                pnlPaper.Controls.Add(CreateLabel($"Payment (GCash)", 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-                y += 15;
-                if (!string.IsNullOrEmpty(_transaction.GcashReferenceNumber))
-                {
-                    pnlPaper.Controls.Add(CreateLabel($"  Ref #: {_transaction.GcashReferenceNumber}", 8, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-                    y += 15;
-                }
-            }
-            else
-            {
-                pnlPaper.Controls.Add(CreateLabel($"Payment (Cash): ₱{_transaction.AmountPaid:F2}", 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-                y += 15;
-                pnlPaper.Controls.Add(CreateLabel($"Change: ₱{_transaction.Change:F2}", 9, FontStyle.Regular, Color.Black, new Point(leftMargin, y), false));
-                y += 15;
-            }
-
-            y += 20;
-            pnlPaper.Controls.Add(CreateDivider(leftMargin, y, 320));
-            y += 20;
-
-            // Footer
-            pnlPaper.Controls.Add(CreateLabel("Thank you for your purchase!", 9, FontStyle.Bold, Color.Black, new Point(leftMargin, y), true));
-            y += 15;
-            pnlPaper.Controls.Add(CreateLabel("This is a system-generated receipt.", 8, FontStyle.Italic, Color.Gray, new Point(leftMargin, y), true));
+                DrawReceipt(e.Graphics, pnlPaper.Width);
+            };
 
             this.Controls.Add(pnlPaper);
 
@@ -182,8 +56,8 @@ namespace TenDegreesPOS_New
             Button btnPrint = new Button
             {
                 Text = "🖨️ Save PDF / Print",
-                Location = new Point(20, 590),
-                Size = new Size(200, 45),
+                Location = new Point(20, 740),
+                Size = new Size(220, 45),
                 BackColor = DeepSeekSuccess,
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
@@ -200,9 +74,9 @@ namespace TenDegreesPOS_New
             Button btnClose = new Button
             {
                 Text = "Close",
-                Location = new Point(230, 590),
-                Size = new Size(150, 45),
-                BackColor = Color.FromArgb(239, 68, 68), // Danger red
+                Location = new Point(250, 740),
+                Size = new Size(170, 45),
+                BackColor = DeepSeekDanger,
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 11, FontStyle.Bold),
@@ -215,33 +89,169 @@ namespace TenDegreesPOS_New
             this.Controls.Add(btnClose);
         }
 
-        private Label CreateLabel(string text, int size, FontStyle style, Color color, Point location, bool centered)
+        private void DrawReceipt(Graphics g, int width)
         {
-            Label lbl = new Label
-            {
-                Text = text,
-                Font = new Font("Consolas", size, style),
-                ForeColor = color,
-                Location = location,
-                AutoSize = true
-            };
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit; // Changed for clearer text
 
-            if (centered)
+            // Fonts
+            Font fTitle = new Font("Segoe UI", 18, FontStyle.Bold);
+            Font fSubTitle = new Font("Segoe UI", 12, FontStyle.Bold);
+            Font fHeader = new Font("Segoe UI", 10, FontStyle.Bold);
+            Font fNormal = new Font("Segoe UI", 10, FontStyle.Regular);
+            Font fBold = new Font("Segoe UI", 10, FontStyle.Bold);
+            Font fLargeTotal = new Font("Segoe UI", 16, FontStyle.Bold);
+            Font fItalic = new Font("Segoe UI", 10, FontStyle.Italic);
+
+            Brush brushBlack = Brushes.Black;
+            Pen penDashed = new Pen(Color.Black, 1) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash };
+
+            int y = 20;
+            int left = 15;
+            int right = width - 15;
+            int center = width / 2;
+
+            // 1. Header Logo & Text
+            DrawStringCentered(g, "TEN DEGREES", fTitle, brushBlack, center, y); y += 30;
+            DrawStringCentered(g, "C A F É", fSubTitle, brushBlack, center, y); y += 25;
+            DrawStringCentered(g, "Good Coffee. Better Days.", fItalic, brushBlack, center, y); y += 30;
+
+            // 2. Contact Info
+            DrawStringCentered(g, "Cotabato St., Batasan Hills, Quezon City", fNormal, brushBlack, center, y); y += 20;
+            DrawStringCentered(g, "FB: Ten Degrees Café | 0917 123 4567", fBold, brushBlack, center, y); y += 25;
+
+            // 3. Solid Divider
+            g.DrawLine(new Pen(Color.Black, 2), left, y, right, y); y += 15;
+
+            // 4. Order Info
+            g.DrawString("Receipt No.", fNormal, brushBlack, left, y);
+            g.DrawString($": {_transaction.TransactionNumber}", fNormal, brushBlack, left + 80, y); y += 20;
+
+            g.DrawString("Date", fNormal, brushBlack, left, y);
+            g.DrawString($": {_transaction.TransactionDate:MMM dd, yyyy hh:mm tt}", fNormal, brushBlack, left + 80, y); y += 20;
+
+            g.DrawString("Cashier", fNormal, brushBlack, left, y);
+            g.DrawString($": {_cashierName}", fNormal, brushBlack, left + 80, y); y += 20;
+
+            // 5. Dashed Divider
+            g.DrawLine(penDashed, left, y, right, y); y += 10;
+
+            // 6. Table Header
+            g.DrawString("Qty", fHeader, brushBlack, left, y);
+            g.DrawString("Item", fHeader, brushBlack, left + 30, y);
+            DrawStringRightAligned(g, "Unit Price", fHeader, brushBlack, right - 60, y); // Moved left
+            DrawStringRightAligned(g, "Total", fHeader, brushBlack, right, y);
+            y += 20;
+            g.DrawLine(penDashed, left, y, right, y); y += 10;
+
+            // 7. Items
+            var items = _transaction.TransactionItems;
+            if (items == null || items.Count == 0)
             {
-                // Center text manually for receipt look
-                lbl.Location = new Point(180 - (text.Length * 4), location.Y);
+                var dbService = new DatabaseService();
+                items = dbService.GetTransactionById(_transaction.Id)?.TransactionItems;
             }
-            return lbl;
+
+            if (items != null)
+            {
+                int maxNameWidth = (right - 60) - (left + 35) - 10; // Calculate available space for name
+
+                foreach (var item in items)
+                {
+                    string itemName = item.Product?.Name ?? "Unknown";
+                    bool isAddOn = string.IsNullOrEmpty(item.Size) && item.UnitPrice < 50;
+
+                    if (!string.IsNullOrEmpty(item.Size)) itemName += $" ({item.Size})";
+                    if (isAddOn) itemName = "   + " + itemName;
+
+                    // Truncate long names to prevent overlapping
+                    itemName = TruncateText(g, itemName, fNormal, maxNameWidth);
+
+                    g.DrawString(item.Quantity.ToString(), fNormal, brushBlack, left, y);
+                    g.DrawString(itemName, fNormal, brushBlack, left + 30, y);
+                    DrawStringRightAligned(g, $"₱{item.UnitPrice:N2}", fNormal, brushBlack, right - 60, y);
+                    DrawStringRightAligned(g, $"₱{item.TotalPrice:N2}", fNormal, brushBlack, right, y);
+                    y += 22;
+                }
+            }
+
+            // 8. Totals Section
+            y += 5;
+            g.DrawLine(penDashed, left, y, right, y); y += 15;
+
+            // Use the exact values saved in the database by the cashier
+            decimal displaySubtotal = _transaction.SubTotal;
+            decimal displayDiscount = _transaction.Discount;
+            decimal displayTax = _transaction.Tax;
+            decimal displayTotal = _transaction.Total;
+
+            g.DrawString("Subtotal:", fNormal, brushBlack, right - 180, y);
+            DrawStringRightAligned(g, $"₱{displaySubtotal:N2}", fNormal, brushBlack, right, y); y += 20;
+
+            if (displayDiscount > 0)
+            {
+                g.DrawString("Discount:", fNormal, brushBlack, right - 180, y);
+                DrawStringRightAligned(g, $"-₱{displayDiscount:N2}", fNormal, brushBlack, right, y); y += 20;
+            }
+
+            g.DrawString("VAT (12%):", fNormal, brushBlack, right - 180, y);
+            DrawStringRightAligned(g, $"₱{displayTax:N2}", fNormal, brushBlack, right, y); y += 25;
+
+            g.DrawString("Total:", fLargeTotal, brushBlack, right - 180, y);
+            DrawStringRightAligned(g, $"₱{displayTotal:N2}", fLargeTotal, brushBlack, right, y); y += 30;
+
+            // 9. Payment Details
+            g.DrawLine(penDashed, left, y, right, y); y += 15;
+
+            g.DrawString("Payment Method:", fNormal, brushBlack, left, y);
+            DrawStringRightAligned(g, _transaction.PaymentMethod, fNormal, brushBlack, right, y); y += 20;
+
+            if (_transaction.PaymentMethod == "GCash" || _transaction.PaymentMethod == "Hybrid")
+            {
+                g.DrawString("Reference No.:", fNormal, brushBlack, left, y);
+                DrawStringRightAligned(g, _transaction.GcashReferenceNumber ?? "N/A", fNormal, brushBlack, right, y); y += 20;
+            }
+            else if (_transaction.PaymentMethod == "Cash")
+            {
+                g.DrawString("Amount Paid:", fNormal, brushBlack, left, y);
+                DrawStringRightAligned(g, $"₱{_transaction.AmountPaid:N2}", fNormal, brushBlack, right, y); y += 20;
+                g.DrawString("Change:", fNormal, brushBlack, left, y);
+                DrawStringRightAligned(g, $"₱{_transaction.Change:N2}", fNormal, brushBlack, right, y); y += 20;
+            }
+
+            // 10. Footer
+            y += 10;
+            g.DrawLine(new Pen(Color.Black, 2), left, y, right, y); y += 20;
+
+            DrawStringCentered(g, "Thank you for visiting Ten Degrees Café!", new Font("Segoe UI", 11, FontStyle.Bold | FontStyle.Italic), brushBlack, center, y); y += 25;
+            DrawStringCentered(g, "Come back soon!", fItalic, brushBlack, center, y); y += 30;
         }
 
-        private Panel CreateDivider(int x, int y, int width)
+        // Helper to truncate text that exceeds the column width
+        private string TruncateText(Graphics g, string text, Font font, int maxWidth)
         {
-            return new Panel
+            if (g.MeasureString(text, font).Width <= maxWidth)
+                return text;
+
+            for (int i = text.Length - 1; i > 0; i--)
             {
-                Location = new Point(x, y),
-                Size = new Size(width, 1),
-                BackColor = Color.LightGray
-            };
+                string truncated = text.Substring(0, i) + "...";
+                if (g.MeasureString(truncated, font).Width <= maxWidth)
+                    return truncated;
+            }
+            return "...";
+        }
+
+        private void DrawStringCentered(Graphics g, string text, Font font, Brush brush, int centerX, int y)
+        {
+            SizeF size = g.MeasureString(text, font);
+            g.DrawString(text, font, brush, centerX - (size.Width / 2), y);
+        }
+
+        private void DrawStringRightAligned(Graphics g, string text, Font font, Brush brush, int rightX, int y)
+        {
+            SizeF size = g.MeasureString(text, font);
+            g.DrawString(text, font, brush, rightX - size.Width, y);
         }
     }
 }
